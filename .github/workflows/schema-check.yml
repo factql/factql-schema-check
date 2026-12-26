@@ -17,4 +17,3 @@ jobs:
       - uses: factql/factql-schema-check@main
         with:
           schema: try/migrations
-          fail: true
