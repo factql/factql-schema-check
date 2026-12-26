@@ -1,0 +1,1 @@
+ALTER TABLE orders ADD COLUMN gross_amount numeric(10,2);

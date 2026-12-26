@@ -1,0 +1,1 @@
+CREATE TABLE shipments (id integer PRIMARY KEY, order_id integer REFERENCES orders (id), status smallint NOT NULL);

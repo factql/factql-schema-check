@@ -1,0 +1,12 @@
+{
+  "about": "The tables were made somewhere else",
+  "findings": [
+    [
+      "gone",
+      "invoices.due_on"
+    ]
+  ],
+  "unread": [
+    "bills"
+  ]
+}

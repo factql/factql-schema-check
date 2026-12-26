@@ -1,0 +1,9 @@
+{
+  "about": "A status number nobody explained",
+  "findings": [
+    [
+      "unexplained-codes",
+      "shipments.status"
+    ]
+  ]
+}

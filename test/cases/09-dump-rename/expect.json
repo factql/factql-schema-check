@@ -1,0 +1,10 @@
+{
+  "about": "A dumped schema file never says renamed: gone, with a hint",
+  "findings": [
+    [
+      "gone",
+      "net_amount",
+      "order_value"
+    ]
+  ]
+}

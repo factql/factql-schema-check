@@ -1,0 +1,25 @@
+name: FactQL schema check
+description: Comments when a database change would make plain-English questions harder to answer, or answered wrong. Free, no account, nothing leaves GitHub.
+author: FactQL
+branding:
+  icon: message-circle
+  color: green
+inputs:
+  schema:
+    description: Your schema file, or the folder with your SQL migrations. One per line if you have several databases.
+    required: true
+  fail:
+    description: Set to true to fail the check when there is something to look at. By default it only advises.
+    default: "false"
+  skip:
+    description: Checks to leave out, for example several-dates. One per line.
+    default: ""
+  github-token:
+    description: The token GitHub makes for this run. It needs to read files and write pull request comments.
+    default: ${{ github.token }}
+outputs:
+  findings:
+    description: How many things there are to look at.
+runs:
+  using: node24
+  main: src/action.mjs

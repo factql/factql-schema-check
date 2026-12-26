@@ -1,0 +1,13 @@
+{
+  "about": "The currency column goes, so old money loses its meaning",
+  "findings": [
+    [
+      "gone",
+      "currency"
+    ],
+    [
+      "money-no-currency",
+      "net_amount"
+    ]
+  ]
+}

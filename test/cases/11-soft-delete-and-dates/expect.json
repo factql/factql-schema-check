@@ -1,0 +1,14 @@
+{
+  "about": "Deleted rows stay in the table, and there are now two dates",
+  "findings": [
+    [
+      "soft-delete",
+      "deleted_at"
+    ],
+    [
+      "several-dates",
+      "placed_at",
+      "shipped_at"
+    ]
+  ]
+}

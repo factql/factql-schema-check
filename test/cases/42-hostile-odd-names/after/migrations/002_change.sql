@@ -1,0 +1,1 @@
+CREATE TABLE constructor (id int primary key, __proto__ int, "toString_status" int, "‮gnp.exe_type" int);

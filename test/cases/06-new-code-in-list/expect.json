@@ -1,0 +1,9 @@
+{
+  "about": "A new code, and the comment still explains only the old ones",
+  "findings": [
+    [
+      "unexplained-codes",
+      "'R'"
+    ]
+  ]
+}

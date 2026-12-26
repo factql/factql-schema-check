@@ -1,0 +1,16 @@
+{
+  "about": "Names that trip JavaScript, and right-to-left tricks",
+  "findings": [
+    [
+      "unexplained-codes",
+      "toString"
+    ],
+    [
+      "unexplained-codes"
+    ],
+    [
+      "unclear-names",
+      "gnp"
+    ]
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "about": "A messy schema: only the new column is named",
+  "findings": [
+    [
+      "money-no-currency",
+      "bonus_price"
+    ]
+  ],
+  "never": [
+    "fee",
+    "cust"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "about": "Names full of Markdown, HTML, mentions and log commands",
+  "findings": [
+    [
+      "unexplained-codes"
+    ],
+    [
+      "missing-key"
+    ],
+    [
+      "money-no-currency"
+    ]
+  ]
+}

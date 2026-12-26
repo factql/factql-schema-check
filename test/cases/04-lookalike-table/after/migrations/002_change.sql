@@ -1,0 +1,1 @@
+CREATE TABLE orders_v2 (id integer PRIMARY KEY, customer_id integer REFERENCES customers (id), note text);

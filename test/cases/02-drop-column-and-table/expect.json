@@ -1,0 +1,13 @@
+{
+  "about": "A column and a table are dropped",
+  "findings": [
+    [
+      "gone",
+      "customers"
+    ],
+    [
+      "gone",
+      "placed_at"
+    ]
+  ]
+}

@@ -1,0 +1,1 @@
+ALTER TABLE orders ADD COLUMN deleted_at timestamptz, ADD COLUMN shipped_at timestamptz;

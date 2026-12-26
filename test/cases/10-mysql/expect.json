@@ -1,0 +1,14 @@
+{
+  "about": "MySQL: CHANGE, and a new number code",
+  "findings": [
+    [
+      "gone",
+      "placed_at",
+      "ordered_at"
+    ],
+    [
+      "unexplained-codes",
+      "pay_type"
+    ]
+  ]
+}

@@ -1,0 +1,1 @@
+ALTER TABLE orders RENAME COLUMN net_amount TO total_net;

@@ -1,0 +1,9 @@
+{
+  "about": "A table comment that tries to close the code block",
+  "findings": [
+    [
+      "several-dates",
+      "shipped_at"
+    ]
+  ]
+}

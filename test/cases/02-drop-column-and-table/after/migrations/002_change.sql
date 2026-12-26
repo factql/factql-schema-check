@@ -1,0 +1,2 @@
+ALTER TABLE orders DROP COLUMN placed_at;
+DROP TABLE customers CASCADE;

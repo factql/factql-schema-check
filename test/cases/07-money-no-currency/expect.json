@@ -1,0 +1,10 @@
+{
+  "about": "Money with no currency, maybe in cents",
+  "findings": [
+    [
+      "money-no-currency",
+      "refund_amount",
+      "cents"
+    ]
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "about": "Two tables that now look alike",
+  "findings": [
+    [
+      "lookalike-tables",
+      "orders",
+      "orders_v2"
+    ]
+  ]
+}

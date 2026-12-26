@@ -1,0 +1,912 @@
+// Made from rules.ts by scripts/build.mjs. Do not edit.
+import { CONTROL, parseSchema } from "./parse.js";
+export const RULES = {
+    "lookalike-tables": {
+        title: "Tables that look like duplicates",
+        points: 20,
+        why: "With orders and orders_old side by side, AI has to guess which one is current."
+    },
+    "unexplained-codes": {
+        title: "Codes with no explanation",
+        points: 15,
+        why: "If status holds 1, 2 and 3, nothing in the schema says which one means paid."
+    },
+    "missing-key": {
+        title: "No primary key",
+        points: 15,
+        why: "Without a key, AI can't tell what one row stands for, so counts can include duplicates."
+    },
+    "missing-link": {
+        title: "Links that are not declared",
+        points: 15,
+        why: "Without a foreign key, AI guesses how two tables join. A wrong join multiplies or drops rows."
+    },
+    "soft-delete": {
+        title: "Deleted rows still in the table",
+        points: 15,
+        why: "Every count includes deleted rows unless something says to leave them out."
+    },
+    "several-dates": {
+        title: "Several dates, no default",
+        points: 10,
+        why: "“Orders last month” gives a different number for each date column it could use."
+    },
+    "several-amounts": {
+        title: "Several amounts, no default",
+        points: 10,
+        why: "“Revenue” could add up subtotal, total or net, and only one is right."
+    },
+    "one-name-many-meanings": {
+        title: "One name, several meanings",
+        points: 10,
+        why: "When the same column name holds different things, AI carries the meaning from one table to the next."
+    },
+    "unclear-names": {
+        title: "Unclear or shortened names",
+        points: 10,
+        why: "A name like inv_dt or attr3 can be read more than one way."
+    },
+    "no-comments": {
+        title: "Tables with no description",
+        points: 10,
+        why: "One line saying what a row is settles most of the questions above."
+    },
+    "money-no-currency": {
+        title: "Money without a currency",
+        points: 5,
+        why: "Amounts in different currencies, or in cents, get added up as if they were the same."
+    }
+};
+export function words(name) {
+    return name.replace(/([a-z\d])([A-Z])/g, "$1_$2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2").toLowerCase().split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+}
+export function singular(w) {
+    if (/(ss|us|is)$/.test(w) || w.length < 4) return w;
+    if (/ies$/.test(w)) return `${w.slice(0, -3)}y`;
+    if (/(sses|shes|ches|xes|zes|statuses)$/.test(w)) return w.slice(0, -2);
+    return w.replace(/s$/, "");
+}
+const withoutPrefix = new WeakMap();
+const plain = (x)=>withoutPrefix.get(x) ?? ("ident" in x ? x.ident.name : x.name);
+function dropSharedPrefix(items) {
+    const counts = new Map();
+    const split = items.map(({ item, name })=>({
+            item,
+            ws: words(name)
+        })).filter((x)=>x.ws.length > 1 && x.ws[0].length < 6);
+    split.forEach(({ ws })=>counts.set(ws[0], (counts.get(ws[0]) ?? 0) + 1));
+    const [prefix, n] = [
+        ...counts
+    ].sort((a, b)=>b[1] - a[1])[0] ?? [
+        "",
+        0
+    ];
+    if (n < 3 || n < items.length * 0.7) return;
+    for (const { item, ws } of split)if (ws[0] === prefix) withoutPrefix.set(item, ws.slice(1).join("_"));
+}
+function keepLinkNames(tables) {
+    const names = new Set(tables.map((t)=>base(plain(t))));
+    for (const t of tables)for (const c of t.columns){
+        const stem = /^(.+)_id$/.exec(base(c.name))?.[1];
+        if (stem && (linked(t, c) || names.has(stem) && stem !== base(plain(t)))) withoutPrefix.delete(c);
+    }
+}
+function push(map, key, value) {
+    const at = map.get(key);
+    if (at) at.push(value);
+    else map.set(key, [
+        value
+    ]);
+}
+const base = (name)=>words(name).map(singular).join("_");
+const has = (name, set)=>words(name).some((w)=>set.has(w));
+const setOf = (s)=>new Set(s.split(/\s+/));
+const capital = (s)=>s.charAt(0).toUpperCase() + s.slice(1);
+const human = (name)=>words(name).join(" ");
+const plural = (w)=>/(s|x|ch|sh)$/.test(w) ? `${w}es` : /[^aeiou]y$/.test(w) ? `${w.slice(0, -1)}ies` : `${w}s`;
+const things = (t)=>words(plain(t)).map((w, i, all)=>i === all.length - 1 ? plural(singular(w)) : w).join(" ");
+function list(items, joiner = "and", max = 4) {
+    const shown = items.length > max ? [
+        ...items.slice(0, max - 1),
+        `${items.length - max + 1} more`
+    ] : items;
+    return shown.length < 2 ? shown[0] ?? "" : `${shown.slice(0, -1).join(", ")} ${joiner} ${shown[shown.length - 1]}`;
+}
+const WHOLE = /^(small|big|tiny|medium)?(int(eger|\d)?|serial\d?)\b/;
+export function family(c) {
+    const t = c.type;
+    if (c.values.length && !/int/.test(t)) return "text";
+    if (/^(bool|tinyint ?\( ?1 ?\)|bit(\( ?1 ?\))?$)/.test(t)) return "bool";
+    if (WHOLE.test(t) || /^(numeric|decimal|dec\b|real|float|double|money|number)/.test(t)) return "number";
+    if (/^(date|time|year)/.test(t)) return "date";
+    if (/^uuid/.test(t)) return "uuid";
+    if (/^json/.test(t)) return "json";
+    if (/char|text|^citext|^string/.test(t)) return "text";
+    return "other";
+}
+const isWhole = (c)=>WHOLE.test(c.type);
+const sqlString = (s)=>(s.includes("\\") ? "E" : "") + `'${s.replace(/\\/g, "\\\\").replace(/'/g, "''")}'`;
+function ident(i, d) {
+    if (!i.quoted) return i.name;
+    return d === "mysql" ? `\`${i.name.replace(/`/g, "``")}\`` : `"${i.name.replace(/"/g, '""')}"`;
+}
+const canRun = (d, names, text = "")=>!CONTROL.test(text) && (d === "postgres" || !text.includes("\\")) && names.every((n)=>!n || /^[\p{L}\p{M}\p{N}_ -]+$/u.test(n.name) && !n.name.includes("--"));
+const tableRef = (t, d)=>(t.schema ? `${ident(t.schema, d)}.` : "") + ident(t.ident, d);
+const commentTable = (t, text)=>({
+        t,
+        text
+    });
+const commentColumn = (t, c, text)=>({
+        t,
+        c,
+        text
+    });
+function commentSql({ t, c }, text, d) {
+    if (c) {
+        if (!canRun(d, [
+            t.schema,
+            t.ident,
+            c
+        ], text) || d === "mysql" && c.definition === null) return null;
+        return d === "mysql" ? `ALTER TABLE ${tableRef(t, d)} MODIFY COLUMN ${ident(c, d)} ${c.definition} COMMENT ${sqlString(text)};` : `COMMENT ON COLUMN ${tableRef(t, d)}.${ident(c, d)} IS ${sqlString(text)};`;
+    }
+    const full = t.comment ? `${t.comment.replace(/\.?$/, ".")} ${text}` : text;
+    if (!canRun(d, [
+        t.schema,
+        t.ident
+    ], full)) return null;
+    return d === "mysql" ? `ALTER TABLE ${tableRef(t, d)} COMMENT = ${sqlString(full)};` : `COMMENT ON TABLE ${tableRef(t, d)} IS ${sqlString(full)};`;
+}
+function writeFixes(drafts, d) {
+    const notes = new Map();
+    for (const draft of [
+        ...drafts
+    ].sort((x, y)=>Number(y.rule === "no-comments") - Number(x.rule === "no-comments"))){
+        for (const n of draft.fix){
+            if ("words" in n) continue;
+            const key = n.c ?? n.t;
+            notes.set(key, (notes.get(key) ?? new Set()).add(n.text));
+        }
+    }
+    const step = (n)=>{
+        if ("words" in n) return n;
+        const text = [
+            ...notes.get(n.c ?? n.t) ?? []
+        ].join(" ");
+        return {
+            sql: commentSql(n, text, d),
+            words: `Add this to the comment on ${n.t.name}${n.c ? `.${n.c.name}` : ""}: ${text}`
+        };
+    };
+    return drafts.map((draft)=>{
+        const steps = draft.fix.map(step);
+        return {
+            ...draft,
+            fix: steps.flatMap((x)=>x.sql ?? []).join("\n"),
+            advice: steps.filter((x)=>x.sql === null).map((x)=>x.words)
+        };
+    });
+}
+const col = (t, name)=>t.columns.find((c)=>c.name.toLowerCase() === name.toLowerCase());
+const uncommented = (cs)=>cs.filter((c)=>!c.comment);
+const linked = (t, c)=>t.foreignKeys.some((f)=>f.columns.some((n)=>n.toLowerCase() === c.name.toLowerCase()));
+const mentions = (text, c)=>text.toLowerCase().includes(c.name.toLowerCase());
+const COPY_WORDS = setOf("old new bak backup copy tmp temp legacy archive archived deprecated staging stg final orig original test current latest prev previous snapshot");
+const copyBase = (name)=>{
+    const kept = words(name).filter((w)=>!COPY_WORDS.has(w) && !/^(v?\d+|\d+q\d|q\d)$/.test(w));
+    return kept.map((w)=>singular(w.replace(/\d+$/, ""))).join("_");
+};
+const EVERYWHERE = setOf("id uuid gid created updated modified deleted at on by date last update timestamp version name title description comment type status position sort order parent language note notes");
+function lookalikes(tables) {
+    const groups = new Map();
+    for (const t of tables){
+        const key = copyBase(t.ident.name);
+        if (key) push(groups, key, t);
+    }
+    const out = [];
+    const seen = new Set();
+    const add = (group, problem)=>{
+        if (group.every((t)=>t.comment)) return;
+        group.forEach((t)=>seen.add(t));
+        out.push({
+            rule: "lookalike-tables",
+            where: group.map((t)=>({
+                    table: t.name
+                })),
+            problem,
+            wrongAnswer: `“How many ${things(group[0])} do we have?” could count ${list(group.map((t)=>t.name), "or")}, or add them together and count the same rows twice.`,
+            fix: group.filter((t)=>!t.comment).map((t)=>commentTable(t, `<Current, or an old copy? If old: Do not use. Use <table> instead.>`))
+        });
+    };
+    for (const group of groups.values()){
+        if (group.length > 1) add(group, `${list(group.map((t)=>t.name))} share a name, and nothing says which one to use.`);
+    }
+    const shape = (t)=>new Set(t.columns.map((c)=>base(plain(c))).filter((n)=>!n.split("_").every((w)=>EVERYWHERE.has(w))));
+    const stem = (t)=>words(plain(t)).map(singular).filter((w)=>!/^(hist|history|log)$/.test(w));
+    const shapes = tables.map((t)=>({
+            t,
+            cols: shape(t),
+            stem: stem(t)
+        })).filter((s)=>s.cols.size >= 4);
+    const uses = new Map();
+    for (const { cols } of shapes)for (const c of cols)uses.set(c, (uses.get(c) ?? 0) + 1);
+    const rarest = (cols)=>[
+            ...cols
+        ].sort((x, y)=>uses.get(x) - uses.get(y) || (x < y ? -1 : 1)).slice(0, Math.floor(cols.size * 0.2) + 1);
+    const byColumn = new Map();
+    for (const s of shapes)for (const c of rarest(s.cols))push(byColumn, c, s);
+    shapes.forEach((a)=>{
+        if (seen.has(a.t)) return;
+        const twins = [];
+        const tried = new Set([
+            a
+        ]);
+        for (const b of rarest(a.cols).flatMap((c)=>byColumn.get(c).slice(0, 200))){
+            if (tried.has(b) || seen.has(b.t)) continue;
+            tried.add(b);
+            const both = [
+                ...a.cols
+            ].filter((c)=>b.cols.has(c)).length;
+            if (both / (a.cols.size + b.cols.size - both) >= 0.8) twins.push(b);
+            if (twins.length > 1) return;
+        }
+        if (twins.length !== 1) return;
+        const other = twins[0];
+        if (a.stem.join() !== other.stem.join() && a.stem.some((w)=>other.stem.includes(w))) return;
+        add([
+            a.t,
+            other.t
+        ], `${a.t.name} and ${other.t.name} have almost the same columns under different names.`);
+    });
+    return out;
+}
+const CODE_WORDS = setOf("status state type kind stage phase priority severity tier flag mode role category class reason code cd sts stat typ");
+const KNOWN_CODES = setOf("country currency language lang locale zip postal post area region state province iso airport swift iban bic mime content media http html color colour bar qr sku product discount promo coupon voucher access auth verification invite referral source error exit file object data blood");
+const CODED_LEVEL = setOf("access risk threat security permission visibility membership support education skill");
+const LIFECYCLE = setOf("status state stage phase flag sts stat");
+function codes(t, tableNames) {
+    const isAddress = t.columns.some((c)=>has(c.name, setOf("city zip postal zipcode postcode country")));
+    return uncommented(t.columns).flatMap((c)=>{
+        const ws = words(plain(c));
+        const last = ws[ws.length - 1];
+        const before = ws.slice(0, -1);
+        if (last === "level" ? !before.some((w)=>CODED_LEVEL.has(w)) : !CODE_WORDS.has(last)) return [];
+        if (linked(t, c) || t.primaryKey.includes(c.name) || before.some((w)=>KNOWN_CODES.has(w))) return [];
+        if ([
+            "code",
+            "cd"
+        ].includes(last) && !before.some((w)=>CODE_WORDS.has(w))) return [];
+        if (last === "state" && isAddress) return [];
+        if (tableNames.has(base(plain(c)))) return [];
+        if (last === "type" && before.length && col(t, c.name.replace(/type$/i, (m)=>m === "Type" ? "Id" : "id"))) return [];
+        const fam = family(c);
+        if (fam !== "number" && (fam !== "text" || last === "reason")) return [];
+        if (c.values.length && !c.values.some((v)=>v.length < 3)) return [];
+        const shown = c.values.slice(0, 6);
+        const label = ws.join(" ");
+        const isNumber = fam === "number";
+        const problem = c.values.length ? `${t.name}.${c.name} holds ${list(shown.map((v)=>`'${v}'`), "or", 6)}, and nothing says what they mean.` : isNumber ? `${t.name}.${c.name} is a number, and nothing says what each number means.` : `${t.name}.${c.name} is text, and nothing lists the values it can hold.`;
+        const wrongAnswer = LIFECYCLE.has(last) ? isNumber || c.values.length ? `“How many ${things(t)} are active?” makes AI guess which ${label} value means active. A wrong guess still returns a number.` : `“How many ${things(t)} are active?” may look for 'active' when the data says 'A' or 'Active', and the answer comes back as 0.` : isNumber || c.values.length ? `“Show ${things(t)} by ${label}” comes back as bare codes, or AI makes up a name for each one.` : `“Show ${things(t)} of one ${label}” makes AI guess how that value is spelled. A wrong spelling returns no rows.`;
+        const meanings = (shown.length ? shown : isNumber ? [
+            "1",
+            "2"
+        ] : [
+            "<value>",
+            "<value>"
+        ]).map((v)=>`${v} = <meaning>`).join(", ");
+        return [
+            {
+                rule: "unexplained-codes",
+                where: [
+                    {
+                        table: t.name,
+                        column: c.name
+                    }
+                ],
+                problem,
+                wrongAnswer,
+                fix: [
+                    commentColumn(t, c, `${capital(label)}: ${meanings}.`)
+                ]
+            }
+        ];
+    });
+}
+function missingKeys(tables, d) {
+    const keyless = tables.filter((t)=>!t.primaryKey.length && !t.unique.length);
+    const fix = (t)=>{
+        const own = t.columns.find((c)=>base(plain(c)) === "id") ?? t.columns.find((c)=>base(plain(c)) === `${base(plain(t))}_id`);
+        const links = t.columns.filter((c)=>/_id$/.test(base(c.name)));
+        const key = own ? [
+            own
+        ] : links.length > 1 && links.length >= t.columns.length - 1 ? links : [];
+        const unknown = "<the columns that are unique for each row>";
+        return {
+            sql: canRun(d, [
+                t.schema,
+                t.ident,
+                ...key
+            ]) ? `ALTER TABLE ${tableRef(t, d)} ADD PRIMARY KEY (${key.map((c)=>ident(c, d)).join(", ") || unknown});` : null,
+            words: `Add a primary key to ${t.name} on ${key.map((c)=>c.name).join(", ") || unknown}.`
+        };
+    };
+    const wrongAnswer = (t)=>`“How many ${things(t)} are there?” counts every row, so a row loaded twice is counted twice.`;
+    if (keyless.length > 2 && keyless.length === tables.length) {
+        return [
+            {
+                rule: "missing-key",
+                where: keyless.map((t)=>({
+                        table: t.name
+                    })),
+                problem: `None of the ${tables.length} tables has a primary key here. If your keys are in another file, paste that in too and check again.`,
+                wrongAnswer: wrongAnswer(keyless[0]),
+                fix: keyless.map((t)=>fix(t))
+            }
+        ];
+    }
+    return keyless.map((t)=>({
+            rule: "missing-key",
+            where: [
+                {
+                    table: t.name
+                }
+            ],
+            problem: `${t.name} has no primary key and no unique column, so nothing stops the same row being there twice.`,
+            wrongAnswer: wrongAnswer(t),
+            fix: [
+                fix(t)
+            ]
+        }));
+}
+const OTHER_SYSTEMS = setOf("external ext remote stripe sentry github gitlab bitbucket google facebook twitter apple microsoft azure aws jira slack shopify paypal salesforce hubspot zendesk twilio intercom segment okta auth0 square xero quickbooks");
+function missingLinks(tables, d) {
+    const byBase = new Map();
+    for (const t of tables)push(byBase, base(plain(t)), t);
+    const byKey = new Map();
+    for (const t of tables){
+        if (t.primaryKey.length !== 1) continue;
+        push(byKey, base(t.primaryKey[0]), t);
+    }
+    const only = (ts)=>ts?.length === 1 ? ts[0] : undefined;
+    return tables.flatMap((t)=>uncommented(t.columns).flatMap((c)=>{
+            const name = base(plain(c));
+            const bareLink = !/(^|_)id$/.test(name) && words(plain(c)).join("_") === name && [
+                "number",
+                "uuid"
+            ].includes(family(c)) && byBase.has(name);
+            if (!(bareLink || /._id$/.test(name)) || linked(t, c) || has(c.name, OTHER_SYSTEMS)) return [];
+            const stem = name.replace(/_id$/, "").split("_");
+            let target;
+            for(let i = 0; i < stem.length && !target; i++)target = only(byBase.get(stem.slice(i).join("_")));
+            target ??= only(byKey.get(base(c.name)));
+            if (!target || target === t || target.primaryKey.length !== 1) return [];
+            const pk = col(target, target.primaryKey[0]);
+            if (!pk || family(pk) !== family(c)) return [];
+            const width = (x)=>x.type.replace(/ ?\(.*?\)/, "");
+            const canLink = d !== "mysql" || width(pk) === width(c) && !t.ignoresForeignKeys && !target.ignoresForeignKeys;
+            return [
+                {
+                    rule: "missing-link",
+                    where: [
+                        {
+                            table: t.name,
+                            column: c.name
+                        }
+                    ],
+                    problem: `${t.name}.${c.name} looks like a link to ${target.name}, but no foreign key says so.`,
+                    wrongAnswer: `“Show ${things(t)} by ${human(plain(target))}” leaves AI to guess the join. The wrong one can repeat rows, and then every total comes out too high.`,
+                    fix: [
+                        canLink ? {
+                            sql: canRun(d, [
+                                t.schema,
+                                t.ident,
+                                c,
+                                target.schema,
+                                target.ident,
+                                pk
+                            ]) ? `ALTER TABLE ${tableRef(t, d)} ADD FOREIGN KEY (${ident(c, d)}) REFERENCES ${tableRef(target, d)} (${ident(pk, d)});` : null,
+                            words: `Add a foreign key from ${t.name}.${c.name} to ${target.name}.${pk.name}.`
+                        } : commentColumn(t, c, `Links to ${target.name}.${pk.name}.`)
+                    ]
+                }
+            ];
+        }));
+}
+const DELETE_NAME = /^(is_|was_)?(soft_)?(deleted|archived|removed|discarded|trashed|voided)(_(at|on|date|time|flag|ts))?$|^(date|time)_(deleted|archived|removed)$|^(delete|deletion|archive)_(flag|date|time|at)$/;
+function softDelete(t) {
+    return uncommented(t.columns).filter((c)=>DELETE_NAME.test(words(plain(c)).join("_")) && [
+            "date",
+            "bool",
+            "number"
+        ].includes(family(c)) && !mentions(t.comment, c)).slice(0, 1).map((c)=>({
+            rule: "soft-delete",
+            where: [
+                {
+                    table: t.name,
+                    column: c.name
+                }
+            ],
+            problem: `${t.name}.${c.name} marks rows as gone, but they are still in the table.`,
+            wrongAnswer: `“How many ${things(t)} do we have?” counts the ones marked in ${c.name} too, so the number is too high.`,
+            fix: [
+                commentColumn(t, c, `Set when the row is ${words(c.name).find((w)=>/ed$/.test(w)) ?? "deleted"}. Leave these rows out of every count and total unless the question asks for them.`)
+            ]
+        }));
+}
+const BOOKKEEPING_DATE = setOf("updated update modified modify changed change edited deleted removed archived synced sync imported loaded login seen birth birthday dob expires expiry expiration expire end until valid from to start reset token last ended revoked verification verified retry next auto process contacted confirm");
+function severalDates(t) {
+    const dates = uncommented(t.columns).filter((c)=>family(c) === "date" && !/^(time\b(?!stamp)|year)/.test(c.type) && !has(c.name, BOOKKEEPING_DATE));
+    if (dates.length < 2 || dates.some((c)=>mentions(t.comment, c))) return [];
+    const names = dates.map((c)=>c.name);
+    const main = dates.find((c)=>!has(c.name, setOf("created inserted"))) ?? dates[0];
+    return [
+        {
+            rule: "several-dates",
+            where: names.map((column)=>({
+                    table: t.name,
+                    column
+                })),
+            problem: `${t.name} has ${dates.length} dates (${list(names)}), and nothing says which one to use by default.`,
+            wrongAnswer: `“${capital(things(t))} last month” could use ${list(names, "or")}. Each gives a different number.`,
+            fix: [
+                commentTable(t, `For questions about when, use <${main.name}> unless another date is named.`)
+            ]
+        }
+    ];
+}
+const TOTAL_WORDS = setOf("amount amt total subtotal net gross revenue sales grand turnover paid due");
+const PRICE_WORDS = setOf("price");
+const MONEY_WORDS = setOf("amount amt total subtotal revenue sales price cost fee fees balance salary wage payment refund budget spend charge turnover profit");
+const NOT_MONEY = setOf("count cnt qty quantity items item number num rows users user points hours minutes seconds days time duration views score size bytes weight units stock pct percent percentage rating id type status code method date at votes likes orders distance capacity seats rooms page pages exchange conversion interest tax_rate name desc description note frequency area by currency text label usage visits sessions uses used edits limit max min login logins attempts");
+const SAYS_WHICH = setOf("tax discount shipping delivery fee fees refund refunded tip freight insurance deposit commission vat gst handling credit");
+const MONEY_TABLE = setOf("order orders invoice invoices payment payments transaction transactions refund refunds sale sales purchase purchases subscription subscriptions bill bills charge charges payout payouts expense expenses");
+const isMoney = (t, c)=>/^money/.test(c.type) || numeric(c) && has(c.name, MONEY_WORDS) && (!isWhole(c) || !words(plain(c)).every((w)=>[
+            "amount",
+            "amt",
+            "total"
+        ].includes(w)) || has(t.ident.name, MONEY_TABLE));
+const numeric = (c)=>family(c) === "number" && !has(c.name, NOT_MONEY);
+function severalAmounts(t) {
+    const pick = (set)=>uncommented(t.columns).filter((c)=>numeric(c) && has(c.name, set) && !has(c.name, SAYS_WHICH));
+    const totals = pick(TOTAL_WORDS);
+    const amounts = totals.length > 1 ? totals : pick(PRICE_WORDS);
+    if (amounts.length < 2 || amounts.some((c)=>mentions(t.comment, c))) return [];
+    const names = amounts.map((c)=>c.name);
+    const ask = amounts === totals ? `“What was the total for ${things(t)}?”` : `“What is the average price?”`;
+    return [
+        {
+            rule: "several-amounts",
+            where: names.map((column)=>({
+                    table: t.name,
+                    column
+                })),
+            problem: `${t.name} has ${amounts.length} amounts (${list(names)}), and nothing says how they differ.`,
+            wrongAnswer: `${ask} could use ${list(names, "or")}, and the answer won't say it had a choice.`,
+            fix: amounts.map((c)=>commentColumn(t, c, `<What this includes: before or after tax, discount and shipping>.`))
+        }
+    ];
+}
+const GENERIC_NAME = setOf("id uuid value val data content key name result details meta metadata payload config settings options position sort order body note notes description default version");
+function manyMeanings(tables) {
+    const byName = new Map();
+    for (const t of tables)for (const c of t.columns){
+        const key = words(c.name).join("_");
+        if (key && !GENERIC_NAME.has(key)) push(byName, key, {
+            t,
+            c
+        });
+    }
+    const out = [];
+    for (const uses of byName.values()){
+        const kinds = new Map();
+        for (const u of uses){
+            const f = family(u.c);
+            if (!u.c.comment && f !== "other" && f !== "json" && !kinds.has(f)) kinds.set(f, u);
+        }
+        if (kinds.has("bool")) kinds.delete("number");
+        if (kinds.size < 2) continue;
+        const picked = [
+            ...kinds.values()
+        ];
+        const name = picked[0].c.name;
+        const isId = /(^|_)id$/.test(words(name).join("_"));
+        const described = [
+            ...kinds
+        ].map(([f, u])=>`${KIND[f]} in ${u.t.name}`);
+        out.push({
+            rule: "one-name-many-meanings",
+            where: picked.map((u)=>({
+                    table: u.t.name,
+                    column: u.c.name
+                })),
+            problem: `${name} is ${list(described)}.`,
+            wrongAnswer: isId ? `Joining ${list(picked.map((u)=>u.t.name))} on ${name} either fails or matches almost nothing, and a total over that join comes back too low.` : `A filter that is right for ${picked[0].t.name}.${name} gets reused on ${picked[1].t.name}.${name}, where it means something else.`,
+            fix: picked.map((u)=>commentColumn(u.t, u.c, `<What ${name} means in ${u.t.ident.name}>.`))
+        });
+    }
+    for (const t of tables){
+        const k = t.columns.find((c)=>/(^|_)(key|attribute|attribute_name|field|field_name|option_name|property)$/.test(words(c.name).join("_")) && family(c) === "text");
+        const v = t.columns.find((c)=>/(^|_)(value|val)$/.test(words(c.name).join("_")) && family(c) === "text");
+        if (!k || !v || v.comment || t.comment || t.columns.length > 8) continue;
+        out.push({
+            rule: "one-name-many-meanings",
+            where: [
+                {
+                    table: t.name,
+                    column: v.name
+                }
+            ],
+            problem: `${t.name}.${v.name} holds a different fact on every row, depending on ${k.name}.`,
+            wrongAnswer: `A question about any fact kept here finds no column with that name, so AI picks a similar column in another table or guesses a ${k.name}.`,
+            fix: [
+                commentColumn(t, v, `Meaning depends on ${k.name}. ${k.name} = <key> holds <fact and unit>; ${k.name} = <key> holds <fact and unit>.`)
+            ]
+        });
+    }
+    return out;
+}
+const KIND = {
+    number: "a number",
+    text: "text",
+    date: "a date",
+    bool: "yes/no",
+    uuid: "a UUID",
+    json: "JSON",
+    other: "another type"
+};
+const TWO_READINGS = new Map(Object.entries({
+    inv: [
+        "invoice",
+        "inventory"
+    ],
+    rev: [
+        "revenue",
+        "revision"
+    ],
+    cnt: [
+        "count",
+        "contact"
+    ],
+    exp: [
+        "expense",
+        "expiry"
+    ],
+    st: [
+        "street",
+        "status"
+    ],
+    pos: [
+        "position",
+        "point of sale"
+    ],
+    cur: [
+        "current",
+        "currency"
+    ],
+    curr: [
+        "current",
+        "currency"
+    ],
+    acc: [
+        "account",
+        "accuracy"
+    ],
+    comp: [
+        "company",
+        "compensation"
+    ],
+    res: [
+        "result",
+        "reservation"
+    ],
+    disc: [
+        "discount",
+        "discontinued"
+    ],
+    trans: [
+        "transaction",
+        "transfer"
+    ],
+    prod: [
+        "product",
+        "production"
+    ],
+    rep: [
+        "sales rep",
+        "report"
+    ],
+    reg: [
+        "region",
+        "registration"
+    ],
+    est: [
+        "estimate",
+        "established"
+    ],
+    adj: [
+        "adjustment",
+        "adjusted"
+    ],
+    con: [
+        "contract",
+        "contact"
+    ],
+    ord: [
+        "order",
+        "ordinal"
+    ],
+    sup: [
+        "supplier",
+        "supervisor"
+    ],
+    mod: [
+        "modified",
+        "model"
+    ],
+    pr: [
+        "price",
+        "priority"
+    ],
+    sts: [
+        "status",
+        "statistics"
+    ],
+    stat: [
+        "status",
+        "statistic"
+    ],
+    ret: [
+        "return",
+        "retention"
+    ],
+    cons: [
+        "consumption",
+        "consignment"
+    ],
+    proc: [
+        "process",
+        "procedure"
+    ],
+    op: [
+        "operation",
+        "operator"
+    ],
+    sec: [
+        "second",
+        "section"
+    ],
+    cl: [
+        "class",
+        "client"
+    ],
+    ct: [
+        "count",
+        "category"
+    ],
+    div: [
+        "division",
+        "dividend"
+    ]
+}));
+const KNOWN_SHORT = setOf("mcp llm dsn vpc ml ff lfs cvss cvs dvcs svn txn mkt mpn pk fk url html css http https sql pdf csv xml sms ssn gps vpn dns tcp ssl tls ssh lng lat utc gmt usd gbp hr hrs mb kb gb tb qr npm jwt qty msg img src txt pct tz dt ts nr nbr no num db ip mac ftp rgb cvv cv pwd png jpg jpeg gif svg md mp3 wp cms crm ph fx vs yr mth wk dy hh mm ss min max avg std ctr cpc cpm ltv kpi btc rss gst vat pct hs ms km kg cm lb lbs sq ft gl dx tx rx sso cc bcc my by dob pct prv nxt fk1 dst ttl md5 sha sha1 sha256 crc s3 x y z lft rgt tmp stg cfg ctx cmd str ptr cb fn rpm mph kwh nps sla csr hq pg grp mgr dept brd cntr crt pkg pkgs rcv cdn crc32 cta dpt hls mp4 mpaa nft gtm tcs dns ptz tld www bg fg hd ld dvd cd rds aws gcp sdk ssd hdd cpu gpu ram pc tv sf nsfw ssr spf dkim dmarc smtp imap ldap pgp gpg wbs");
+const NUMBERED = /^(col|column|field|fld|attr|attribute|val|value|custom|extra|misc|udf|flex|text|char|param|prop|c|f|x|var|spare|reserved|other|data|ref|user_defined|custom_field)_?\d+$/;
+function unclear(name, near, vocabulary) {
+    const ws = words(name);
+    if (NUMBERED.test(ws.join("_"))) return {
+        part: "#",
+        says: "a number where the meaning should be"
+    };
+    if (name.length === 1 && !/^[xyz]$/i.test(name)) return {
+        part: name,
+        says: "only one letter"
+    };
+    const nearWords = words(near);
+    for (const w of ws){
+        const two = TWO_READINGS.get(w);
+        if (two) {
+            const settled = nearWords.some((n)=>n !== w && n.startsWith(w)) || two.filter((x)=>vocabulary.has(x)).length === 1;
+            if (!settled) return {
+                part: w,
+                says: `“${w}”, which could mean ${two[0]} or ${two[1]}`,
+                two
+            };
+        } else if (/^[a-z]{2,7}$/.test(w) && !/[aeiouy]/.test(w) && !KNOWN_SHORT.has(w)) {
+            return {
+                part: w,
+                says: `the short form “${w}”, which nothing explains`
+            };
+        }
+    }
+    return null;
+}
+function unclearNames(t, vocabulary) {
+    const out = [];
+    const why = t.comment ? null : unclear(plain(t), "", vocabulary);
+    if (why) {
+        out.push({
+            rule: "unclear-names",
+            where: [
+                {
+                    table: t.name
+                }
+            ],
+            problem: `The table name ${t.name} has ${why.says}.`,
+            wrongAnswer: `AI skips ${t.name} when it is the right table, or uses it for a question it can't answer.`,
+            fix: [
+                commentTable(t, `Full name: <what ${plain(t)} stands for>.`)
+            ]
+        });
+    }
+    const groups = new Map();
+    for (const c of uncommented(t.columns)){
+        const reason = linked(t, c) ? null : unclear(plain(c), plain(t), vocabulary);
+        if (!reason) continue;
+        const group = groups.get(reason.part) ?? {
+            why: reason,
+            cols: []
+        };
+        group.cols.push(c);
+        groups.set(reason.part, group);
+    }
+    for (const { why: reason, cols } of groups.values()){
+        const names = list(cols.map((c)=>c.name));
+        out.push({
+            rule: "unclear-names",
+            where: cols.map((c)=>({
+                    table: t.name,
+                    column: c.name
+                })),
+            problem: `${cols.length === 1 ? `${t.name}.${names}` : `${t.name}: ${names}`} ${cols.length === 1 ? "has" : "have"} ${reason.says}.`,
+            wrongAnswer: reason.two ? `A question about ${reason.two[0]} may use ${cols[0].name} when it holds ${reason.two[1]}, or the other way round.` : `A question about what ${cols[0].name} holds gets “no such data”, or a guess from a column with a clearer name.`,
+            fix: cols.map((c)=>commentColumn(t, c, `<What ${c.name} stands for, in full>.`))
+        });
+    }
+    return out;
+}
+const CURRENCY_NAME = /currency|(^|_)(usd|eur|gbp|inr|jpy|cad|aud|chf|cny|cents|minor|pence|paise|ccy)(_|$)/;
+const askAbout = (c)=>has(c.name, PRICE_WORDS) ? `“What is the average ${human(plain(c))}?”` : `“What was the ${/total/i.test(c.name) ? "" : "total "}${human(plain(c))}?”`;
+function moneyNoCurrency(tables) {
+    const namesIt = (t)=>/currency|\b(usd|eur|gbp|inr|dollars?|euros?|cents|rupees?)\b/i.test(t.comment) || t.columns.some((c)=>CURRENCY_NAME.test(words(c.name).join("_")));
+    const byName = new Map([
+        ...tables.map((t)=>[
+                t.ident.name.toLowerCase(),
+                t
+            ]),
+        ...tables.map((t)=>[
+                t.name.toLowerCase(),
+                t
+            ])
+    ]);
+    const find = (name)=>byName.get(name.toLowerCase()) ?? byName.get(name.toLowerCase().split(".").pop());
+    return tables.flatMap((t)=>{
+        const money = uncommented(t.columns).filter((c)=>isMoney(t, c));
+        if (!money.length || namesIt(t) || t.foreignKeys.some((f)=>{
+            const o = find(f.refTable);
+            return !!o && namesIt(o);
+        })) return [];
+        const whole = money.filter(isWhole);
+        const names = money.map((c)=>c.name);
+        return [
+            {
+                rule: "money-no-currency",
+                where: names.map((column)=>({
+                        table: t.name,
+                        column
+                    })),
+                problem: `${t.name} keeps money in ${list(names)}, and nothing gives the currency${whole.length ? ` or says if ${list(whole.map((c)=>c.name))} is in cents` : ""}.`,
+                wrongAnswer: whole.length ? `${askAbout(whole[0])} is 100 times too high if the column is in cents.` : `${askAbout(money[0])} mixes different currencies into one number, or shows the wrong symbol.`,
+                fix: money.map((c)=>commentColumn(t, c, `Amount in <currency, for example USD>${isWhole(c) ? ", in <whole units or cents>" : ""}.`))
+            }
+        ];
+    });
+}
+function noComments(tables) {
+    const bare = tables.filter((t)=>!t.comment);
+    if (!bare.length) return [];
+    const all = bare.length === tables.length;
+    return [
+        {
+            rule: "no-comments",
+            where: bare.map((t)=>({
+                    table: t.name
+                })),
+            problem: tables.length === 1 ? "The table has no description." : all ? `None of the ${tables.length} tables has a description.` : `${bare.length} of ${tables.length} tables have no description.`,
+            wrongAnswer: `“How many ${things(bare[0])} do we have?” counts the rows of ${bare[0].name}. If a row there is something else, the count is wrong and looks right.`,
+            fix: bare.map((t)=>commentTable(t, `One row per <what one row is>.`))
+        }
+    ];
+}
+function scoreOf(tables, findings) {
+    const hits = new Map(tables.map((t)=>[
+            t.name,
+            new Set()
+        ]));
+    for (const f of findings)for (const w of f.where)hits.get(w.table)?.add(f.rule);
+    const total = tables.reduce((sum, t)=>{
+        const lost = [
+            ...hits.get(t.name)
+        ].reduce((n, r)=>n + RULES[r].points, 0);
+        return sum + Math.max(0, 100 - lost);
+    }, 0);
+    return Math.round(total / tables.length);
+}
+export function bandOf(score) {
+    return score >= 90 ? "Clear" : score >= 60 ? "Some traps" : "Easy to misread";
+}
+export function checkSchema(sql, dialect = "auto") {
+    const parsed = parseSchema(sql, dialect);
+    return parsed.error === null ? {
+        ok: true,
+        report: reportOn(parsed)
+    } : {
+        ok: false,
+        error: parsed.error,
+        unread: parsed.unread
+    };
+}
+export function reportOn(parsed) {
+    const { tables, dialect: d } = parsed;
+    dropSharedPrefix(tables.map((item)=>({
+            item,
+            name: item.ident.name
+        })));
+    for (const t of tables)dropSharedPrefix(t.columns.map((item)=>({
+            item,
+            name: item.name
+        })));
+    keepLinkNames(tables);
+    const tableNames = new Set(tables.map((t)=>base(plain(t))));
+    const vocabulary = new Set(tables.flatMap((t)=>[
+            t.ident.name,
+            ...t.columns.map((c)=>c.name)
+        ]).flatMap((n)=>words(n).map(singular)));
+    const each = (rule)=>tables.flatMap(rule);
+    const findings = writeFixes([
+        ...lookalikes(tables),
+        ...tables.flatMap((t)=>codes(t, tableNames)),
+        ...missingKeys(tables, d),
+        ...missingLinks(tables, d),
+        ...each(softDelete),
+        ...each(severalDates),
+        ...each(severalAmounts),
+        ...manyMeanings(tables),
+        ...tables.flatMap((t)=>unclearNames(t, vocabulary)),
+        ...moneyNoCurrency(tables),
+        ...noComments(tables)
+    ], d);
+    const score = scoreOf(tables, findings);
+    return {
+        dialect: d,
+        score,
+        band: bandOf(score),
+        tables: tables.length,
+        columns: tables.reduce((n, t)=>n + t.columns.length, 0),
+        findings,
+        unread: parsed.unread
+    };
+}
+export function summaryText(r, url, withNames = false) {
+    const count = (id)=>r.findings.filter((f)=>f.rule === id).reduce((n, f)=>n + (id === "no-comments" ? f.where.length : 1), 0);
+    const lines = Object.keys(RULES).filter(count).map((id)=>{
+        const names = withNames ? `: ${[
+            ...new Set(r.findings.filter((f)=>f.rule === id).flatMap((f)=>f.where.map((w)=>w.column ? `${w.table}.${w.column}` : w.table)))
+        ].join(", ")}` : "";
+        return `- ${RULES[id].title} (${count(id)})${names}`;
+    });
+    return [
+        `AI schema check: ${r.score}/100, ${r.band.toLowerCase()}`,
+        `${r.dialect === "mysql" ? "MySQL" : "Postgres"}, ${r.tables} ${r.tables === 1 ? "table" : "tables"}, ${r.columns} columns`,
+        ...r.unread.length ? [
+            `${r.unread.length} more could not be read and are not in the score`
+        ] : [],
+        ...lines.length ? [
+            "",
+            ...lines
+        ] : [
+            "",
+            "No problems found."
+        ],
+        "",
+        `Check yours: ${url}`
+    ].join("\n");
+}

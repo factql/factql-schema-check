@@ -1,0 +1,1 @@
+ALTER TABLE payments ADD COLUMN tip numeric, ADD COLUMN bonus_price numeric;

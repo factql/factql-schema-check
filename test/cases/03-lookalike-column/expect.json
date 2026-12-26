@@ -1,0 +1,10 @@
+{
+  "about": "Two amounts that now look alike",
+  "findings": [
+    [
+      "several-amounts",
+      "net_amount",
+      "gross_amount"
+    ]
+  ]
+}

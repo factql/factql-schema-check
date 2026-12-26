@@ -1,0 +1,1 @@
+COMMENT ON COLUMN orders.x_note IS 'Free text.';

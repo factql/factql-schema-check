@@ -1,0 +1,1 @@
+ALTER TABLE `orders` CHANGE `placed_at` `ordered_at` datetime NOT NULL, ADD COLUMN `pay_type` tinyint NOT NULL;

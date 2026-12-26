@@ -1,0 +1,10 @@
+{
+  "about": "A column gets a new name",
+  "findings": [
+    [
+      "gone",
+      "net_amount",
+      "total_net"
+    ]
+  ]
+}

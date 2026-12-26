@@ -1,0 +1,1 @@
+CREATE TABLE [dbo].[a] ([id] [int] IDENTITY(1,1), [status] [int]);
