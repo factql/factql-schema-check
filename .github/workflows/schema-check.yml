@@ -14,6 +14,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: factql/factql-schema-check@main
+      - uses: factql/factql-schema-check@v0.1.0
         with:
           schema: try/migrations
