@@ -584,7 +584,7 @@ class Reader {
         return null;
     }
     typeText(ts) {
-        return this.sql.slice(ts[0].start, ts[ts.length - 1].end).toLowerCase().replace(/\s+/g, " ");
+        return this.sql.slice(ts[0].start, ts[ts.length - 1].end).toLowerCase().replace(/\s+/g, " ").replace(/ ?\[ ?(\d*) ?\]/g, "[$1]");
     }
     alterTable(ts) {
         let i = 2;
@@ -798,7 +798,7 @@ class Reader {
         if (!to) return;
         this.enums.delete(key);
         this.enums.set(to.toLowerCase(), values);
-        for (const t of this.tables.values())for (const c of t.columns)if (bareType(c) === key) c.type = to.toLowerCase();
+        for (const t of this.tables.values())for (const c of t.columns)if (bareType(c) === key) c.type = c.type.replace(/[^".[\]]+(?="?(\[\d*\])*$)/, ()=>to.toLowerCase());
     }
     retype(table, action) {
         const named = this.nameAt(action, isWord(action[1], "column") ? 2 : 1);
@@ -841,7 +841,7 @@ class Reader {
         if (col) col.comment = text;
     }
 }
-const bareType = (c)=>c.type.replace(/["[\]]/g, "").split(".").pop() ?? "";
+const bareType = (c)=>c.type.replace(/"|\[\d*\]/g, "").split(".").pop() ?? "";
 const MYSQL_SIGNS = [
     /`/,
     /\bENGINE\s*=/i,

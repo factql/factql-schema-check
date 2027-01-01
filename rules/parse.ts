@@ -601,7 +601,8 @@ class Reader {
   }
 
   private typeText(ts: Token[]): string {
-    return this.sql.slice(ts[0].start, ts[ts.length - 1].end).toLowerCase().replace(/\s+/g, " ");
+    // `st [3] [ ]` is stored as `st[3][]`, so a list type reads the same however it was spaced.
+    return this.sql.slice(ts[0].start, ts[ts.length - 1].end).toLowerCase().replace(/\s+/g, " ").replace(/ ?\[ ?(\d*) ?\]/g, "[$1]");
   }
 
   private alterTable(ts: Token[]): void {
@@ -775,7 +776,8 @@ class Reader {
     if (!to) return;
     this.enums.delete(key);
     this.enums.set(to.toLowerCase(), values);
-    for (const t of this.tables.values()) for (const c of t.columns) if (bareType(c) === key) c.type = to.toLowerCase();
+    // Only the type's own name changes: `public.st[]` becomes `public.state[]`.
+    for (const t of this.tables.values()) for (const c of t.columns) if (bareType(c) === key) c.type = c.type.replace(/[^".[\]]+(?="?(\[\d*\])*$)/, () => to.toLowerCase());
   }
 
   /** `ALTER [COLUMN] c [SET DATA] TYPE t [USING …]`. */
@@ -825,7 +827,7 @@ class Reader {
 }
 
 /** `public."status"` and `status[]` both name the type `status`. */
-const bareType = (c: Column) => c.type.replace(/["[\]]/g, "").split(".").pop() ?? "";
+const bareType = (c: Column) => c.type.replace(/"|\[\d*\]/g, "").split(".").pop() ?? "";
 
 const MYSQL_SIGNS = [/`/, /\bENGINE\s*=/i, /\bAUTO_INCREMENT\b/i, /\bUNSIGNED\b/i, /\b(TINY|MEDIUM)INT\b/i, /\bENUM\s*\(\s*'/i, /\bDATETIME\b/i, /\bCOMMENT\s+'/i];
 const POSTGRES_SIGNS = [/\bAS\s+ENUM\b/i, /\bCOMMENT\s+ON\b/i, /\bSERIAL\b/i, /\bTIMESTAMPTZ\b/i, /\bJSONB\b/i, /::/, /\bWITH(OUT)?\s+TIME\s+ZONE\b/i, /\bCHARACTER\s+VARYING\b/i, /\bGENERATED\s+\w+(\s+\w+)?\s+AS\s+IDENTITY\b/i];

@@ -1,6 +1,6 @@
 {
   "name": "factql-schema-check",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Comments on a pull request when a database change would make plain-English questions harder to answer, or answered wrong.",
   "license": "MIT",
